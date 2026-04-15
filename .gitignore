@@ -6,11 +6,11 @@ node_modules
 .pnp.js
 
 # Local env files
-#.env
-#.env.local
-#.env.development.local
-#.env.test.local
-#.env.production.local
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
 
 
 # sentry env files
@@ -37,8 +37,8 @@ npm-debug.log*
 
 # Misc
 .DS_Store
-#*.pem
-#.env*.local
+*.pem
+.env*.local
 
 # Local planning/guide docs (do not publish)
 docs/guide.md
@@ -46,13 +46,14 @@ guide.md
 
 
 .vercel
-#.env*.local
+.env*.local
 
 # Allow key App Router entry routes to be tracked.
-#apps/
-#apps/web/
-#apps/web/app/
-#apps/web/app/page.tsx
-#apps/web/app/(dashboard)/
-#apps/web/app/(dashboard)/dashboard/
-#apps/web/app/(dashboard)/dashboard/page.tsx
+apps/
+apps/web/
+apps/web/app/
+apps/web/app/page.tsx
+apps/web/app/(dashboard)/
+apps/web/app/(dashboard)/dashboard/
+apps/web/app/(dashboard)/dashboard/page.tsx
+.env*.local

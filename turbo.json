@@ -5,7 +5,18 @@
     "build": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": [".next/**", "!.next/cache/**"]
+      "outputs": [".next/**", "!.next/cache/**"],
+      "env": [
+        "NEXT_PUBLIC_*",
+        "CLERK_*",
+        "SENTRY_*",
+        "LIVEKIT_*",
+        "SOCIAL_OAUTH_*",
+        "FACEBOOK_*",
+        "CONVEX_*",
+        "GROQ_*",
+        "HUGGINGFACE_*"
+      ]
     },
     "lint": {
       "dependsOn": ["^lint"]

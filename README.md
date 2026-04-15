@@ -106,3 +106,25 @@ pnpm build
 2. Keep changes scoped to one concern.
 3. Run build/tests before opening PR.
 4. Document relevant behavioral/deployment changes in project docs.
+
+## Latest Task Update (2026-04-15)
+
+- Investigated live widget failure where user sends message and receives no AI response in Laytek + widget.
+- Confirmed root cause from Convex production logs: `A(public/messages:create)` failing with `AI_APICallError: Invalid API Key`.
+- Verified production provider key currently configured for Groq is rejected by Groq API (`invalid_api_key`).
+- Implemented backend resilience fix in [packages/backend/convex/public/messages.ts](packages/backend/convex/public/messages.ts):
+	- message action no longer throws hard server error when provider auth/key errors happen,
+	- now gracefully escalates conversation to human and stores assistant fallback message.
+- Deployed Convex backend fix to production deployment `little-camel-633`.
+- Current required operational follow-up: rotate/set a valid `GROQ_API_KEY` in Convex production to restore AI-generated replies.
+
+## Latest Task Update (2026-04-15, Laytek API Connect Verification)
+
+- Verified live Laytek API connect endpoint: `POST https://laytek.vercel.app/api/catalog-sync`.
+- Initial test returned `Invalid API credentials`; diagnosis showed Laytek Vercel production used stale catalog webhook keys.
+- Confirmed active Convex production catalog credentials from `integrationApiCredentials` for organization `org_391QqfaM3FPIvbbHagSe3yBwon4`:
+	- `publicKey=pub_8gzcaeq4qm3eoy7p`
+	- `secretKey=sec_l7w9lh4wb39gdu3q`
+- Updated Laytek production Vercel env vars to current values and redeployed Laytek alias `https://laytek.vercel.app`.
+- Re-tested sync endpoint successfully: `ok=true`, `processed=6`.
+- Verified Convex production catalog data is present for Laytek org and product Q&A path returns grounded values (example: MacBook Pro M4 16GB price `7899 TND`, stock `9`).

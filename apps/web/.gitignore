@@ -1,2 +1,5 @@
 .vercel
-#.env*.local
+.env*.local
+
+# clerk configuration (can include secrets)
+/.clerk/

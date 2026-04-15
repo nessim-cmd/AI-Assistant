@@ -3,8 +3,6 @@ import { action, query } from "../_generated/server";
 import { components, internal } from "../_generated/api";
 import { supportAgent } from "../system/ai/agents/supportAgent";
 import { paginationOptsValidator } from "convex/server";
-import { escalatedConversation } from "../system/ai/tools/escalatedConversation";
-import { resolveConversation } from "../system/ai/tools/resolveConversation";
 import { saveMessage } from "@convex-dev/agent";
 import { rag } from "../system/ai/rag";
 import { generateText } from "ai";
@@ -19,6 +17,15 @@ const SOCIAL_PRIMARY_MODEL = "llama-3.1-8b-instant";
 const SOCIAL_FALLBACK_MODEL = "llama3-70b-8192";
 const SOCIAL_MAX_OUTPUT_TOKENS = 64;
 const SOCIAL_TIMEOUT_MS = 9000;
+
+type CatalogProductMatch = {
+    name: string;
+    sku?: string;
+    stock: number;
+    price?: number;
+    currency?: string;
+    status?: string;
+};
 
 function normalizePrompt(prompt: string): string {
     return prompt.toLowerCase().replace(/\s+/g, " ").trim();
@@ -45,14 +52,7 @@ function capContext(contextText: string): string {
     return `${trimmed.slice(0, MAX_GROUNDED_CONTEXT_CHARS)}\n...[truncated]`;
 }
 
-function buildCatalogContext(products: Array<{
-    name: string;
-    sku?: string;
-    stock: number;
-    price?: number;
-    currency?: string;
-    status?: string;
-}>): string {
+function buildCatalogContext(products: CatalogProductMatch[]): string {
     if (!products.length) return "";
 
     return products
@@ -66,6 +66,58 @@ function buildCatalogContext(products: Array<{
         .join("\n");
 }
 
+function formatCatalogPrice(product: CatalogProductMatch): string | null {
+    if (product.price === undefined) return null;
+    return product.currency ? `${product.price} ${product.currency}` : `${product.price}`;
+}
+
+function formatCatalogStock(product: CatalogProductMatch): string {
+    if (product.stock <= 0) return "currently out of stock";
+    return `${product.stock} unit${product.stock === 1 ? "" : "s"} in stock`;
+}
+
+function buildCatalogDirectAnswer(prompt: string, products: CatalogProductMatch[]): string | null {
+    if (!products.length) return null;
+
+    const normalized = normalizePrompt(prompt);
+    const wantsPrice = /(price|cost|how much|pricing|prix|tarif)/.test(normalized);
+    const wantsStock = /(stock|availability|available|do you sell|do you have|in stock|have)/.test(normalized);
+    const wantsFullDetails = /(everything|all details|what you have|full details|complete details|specs|specifications)/.test(normalized);
+
+    const top = products[0];
+    if (!top) return null;
+    const topPrice = formatCatalogPrice(top);
+    const topStock = formatCatalogStock(top);
+
+    if (wantsFullDetails) {
+        const summary = products
+            .slice(0, 3)
+            .map((product) => {
+                const price = formatCatalogPrice(product) ?? "price not listed";
+                return `${product.name} (${price}, ${formatCatalogStock(product)})`;
+            })
+            .join("; ");
+        return `Here is what we currently have: ${summary}.`;
+    }
+
+    if (wantsPrice && wantsStock && topPrice) {
+        return `${top.name} is priced at ${topPrice} and we currently have ${topStock}.`;
+    }
+
+    if (wantsPrice && topPrice) {
+        return `${top.name} is currently priced at ${topPrice}.`;
+    }
+
+    if (wantsStock) {
+        if (top.stock > 0) {
+            return `Yes, ${top.name} is available with ${topStock}${topPrice ? ` at ${topPrice}` : ""}.`;
+        }
+        return `${top.name} is currently out of stock.`;
+    }
+
+    return null;
+}
+
 function buildGroundedPrompt(userPrompt: string, contextText: string): string {
     const safeContext = capContext(contextText);
     if (!safeContext) {
@@ -75,6 +127,8 @@ function buildGroundedPrompt(userPrompt: string, contextText: string): string {
     return [
         "Use the knowledge base context below to answer the user.",
         "If context is relevant, prioritize it.",
+        "If context includes exact product price, stock, or status, answer with those exact values.",
+        "Do not claim missing pricing or stock if those values are present in the provided context.",
         "If context is insufficient, answer briefly and state what is missing.",
         "When a user asks for a specific product model or variant (storage, color, size), stay within that same product family.",
         "If that exact variant is unavailable, clearly say it is unavailable.",
@@ -168,6 +222,24 @@ async function generateSocialText(prompt: string) {
     }
 }
 
+function isTokenLimitError(message: string): boolean {
+    return (
+        message.includes("request too large") ||
+        message.includes("tokens per minute") ||
+        message.includes("tpm")
+    );
+}
+
+function isProviderKeyError(message: string): boolean {
+    return (
+        message.includes("invalid api key") ||
+        message.includes("invalid_api_key") ||
+        message.includes("authentication") ||
+        message.includes("unauthorized") ||
+        message.includes("api key")
+    );
+}
+
 export const answerForVoice = action({
     args: {
         prompt: v.string(),
@@ -228,6 +300,7 @@ export const answerForSocial = action({
     },
     handler: async (ctx, args) => {
         let contextText = "";
+        let catalogProducts: CatalogProductMatch[] = [];
         try {
             const ragSearch = await rag.search(ctx, {
                 namespace: args.organizationId,
@@ -240,7 +313,7 @@ export const answerForSocial = action({
         }
 
         try {
-            const catalogProducts = await ctx.runQuery((internal as any).private.catalogSync.searchByQuery, {
+            catalogProducts = await ctx.runQuery((internal as any).private.catalogSync.searchByQuery, {
                 organizationId: args.organizationId,
                 query: args.prompt,
                 limit: 2,
@@ -251,6 +324,13 @@ export const answerForSocial = action({
             }
         } catch {
             // Keep social path resilient if catalog context query fails.
+        }
+
+        const directCatalogAnswer = buildCatalogDirectAnswer(args.prompt, catalogProducts ?? []);
+        if (directCatalogAnswer) {
+            return {
+                answer: directCatalogAnswer,
+            };
         }
 
         const groundedPrompt = buildVoiceGroundedPrompt(args.prompt, contextText);
@@ -444,54 +524,77 @@ export const create= action({
         const shouldTriggerAgent = converstaion.status === "unresolved" ;
 
         if(shouldTriggerAgent){
-            let groundedPrompt = args.prompt;
+            let contextText = "";
+            let catalogProducts: CatalogProductMatch[] = [];
             try {
                 const ragSearch = await rag.search(ctx, {
                     namespace: contactSession.organizationId,
                     query: args.prompt,
                     limit: 3,
                 });
-                let mergedContext = ragSearch.text ?? "";
-
-                try {
-                    const catalogProducts = await ctx.runQuery((internal as any).private.catalogSync.searchByQuery, {
-                        organizationId: contactSession.organizationId,
-                        query: args.prompt,
-                        limit: 5,
-                    });
-                    const catalogContext = buildCatalogContext(catalogProducts ?? []);
-                    if (catalogContext) {
-                        mergedContext = `${mergedContext}\n\nCatalog Context:\n${catalogContext}`.trim();
-                    }
-                } catch {
-                    // Continue without catalog context if query fails.
-                }
-
-                groundedPrompt = buildGroundedPrompt(args.prompt, mergedContext);
+                contextText = ragSearch.text ?? "";
             } catch (_error) {
-                groundedPrompt = args.prompt;
+                contextText = "";
             }
 
             try {
-                await supportAgent.generateText(
-                    ctx,
-                    {threadId: args.threadId},
-                    {
-                        prompt: groundedPrompt,
-                        tools:{
-                            escalatedConversation,
-                            resolveConversation
-                        }
-                    }
-                );
+                catalogProducts = await ctx.runQuery((internal as any).private.catalogSync.searchByQuery, {
+                    organizationId: contactSession.organizationId,
+                    query: args.prompt,
+                    limit: 5,
+                });
+                const catalogContext = buildCatalogContext(catalogProducts ?? []);
+                if (catalogContext) {
+                    contextText = `${contextText}\n\nCatalog Context:\n${catalogContext}`.trim();
+                }
+            } catch {
+                // Continue without catalog context if query fails.
+            }
+
+            const groundedPrompt = buildGroundedPrompt(args.prompt, contextText);
+
+            const directCatalogAnswer = buildCatalogDirectAnswer(args.prompt, catalogProducts ?? []);
+            if (directCatalogAnswer) {
+                await saveMessage(ctx, components.agent, {
+                    threadId: args.threadId,
+                    prompt: args.prompt,
+                });
+
+                await saveMessage(ctx, components.agent, {
+                    threadId: args.threadId,
+                    message: {
+                        role: "assistant",
+                        content: directCatalogAnswer,
+                    },
+                });
+
+                return;
+            }
+
+            try {
+                const result = await generateSocialText(groundedPrompt);
+                const answer = result.text.trim();
+
+                await saveMessage(ctx, components.agent, {
+                    threadId: args.threadId,
+                    prompt: args.prompt,
+                });
+
+                if (answer) {
+                    await saveMessage(ctx, components.agent, {
+                        threadId: args.threadId,
+                        message: {
+                            role: "assistant",
+                            content: answer,
+                        },
+                    });
+                }
             } catch (error) {
                 const message = error instanceof Error ? error.message.toLowerCase() : "";
-                const isTokenLimit =
-                    message.includes("request too large") ||
-                    message.includes("tokens per minute") ||
-                    message.includes("tpm");
+                const isTokenLimit = isTokenLimitError(message);
+                const hasProviderKeyIssue = isProviderKeyError(message);
 
-                if (!isTokenLimit) {
+                if (!isTokenLimit && !hasProviderKeyIssue) {
                     throw error;
                 }
 
@@ -508,7 +611,9 @@ export const create= action({
                     threadId: args.threadId,
                     message: {
                         role: "assistant",
-                        content: "I have escalated this chat to a human agent due to system limits. Please continue here and a human will reply shortly.",
+                        content: hasProviderKeyIssue
+                            ? "I have escalated this chat to a human agent due to a temporary AI provider issue. Please continue here and a human will reply shortly."
+                            : "I have escalated this chat to a human agent due to system limits. Please continue here and a human will reply shortly.",
                     },
                 });
             }
